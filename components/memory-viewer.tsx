@@ -3,6 +3,8 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import * as THREE from "three";
 import { modelRegions, regionColour } from "@/lib/model-regions";
+import { fireflyField } from "@/lib/point-cloud-fireflies";
+import { walkControls, type WalkDirection } from "@/lib/point-cloud-walk";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
@@ -10,9 +12,40 @@ import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
 import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 
 export type ModelData = { buffer: ArrayBuffer; id: string };
-export type MemoryViewerHandle = { capture: () => string | null; exportPointCloud: () => Promise<Blob | null> };
-type Props = { model: ModelData | null; season: string; rotate: boolean; reset: number; onReady: (count: number) => void; onError: (message: string) => void };
-type World = { scene: THREE.Scene; camera: THREE.PerspectiveCamera; renderer: THREE.WebGLRenderer; controls: OrbitControls; content: THREE.Group; disposed: boolean; sequence: number };
+export type ViewMode = "orbit" | "walk";
+export type MemoryViewerHandle = {
+  capture: () => string | null;
+  exportPointCloud: () => Promise<Blob | null>;
+  setMovement: (direction: WalkDirection, pressed: boolean) => void;
+};
+type Props = { model: ModelData | null; season: string; rotate: boolean; reset: number; mode?: ViewMode; onReady: (count: number) => void; onError: (message: string) => void };
+type World = {
+  scene: THREE.Scene;
+  camera: THREE.PerspectiveCamera;
+  renderer: THREE.WebGLRenderer;
+  controls: OrbitControls;
+  walk: ReturnType<typeof walkControls>;
+  fireflies: ReturnType<typeof fireflyField>;
+  content: THREE.Group;
+  bounds: THREE.Box3;
+  isDemo: boolean;
+  mode: ViewMode;
+  orbitPosition: THREE.Vector3;
+  orbitTarget: THREE.Vector3;
+  disposed: boolean;
+  sequence: number;
+};
+
+function placeContent(state: World, content: THREE.Group, isDemo: boolean) {
+  state.scene.remove(state.content);
+  dispose(state.content);
+  state.content = content;
+  state.scene.add(content);
+  state.bounds.setFromObject(content);
+  state.fireflies.setBounds(state.bounds);
+  state.isDemo = isDemo;
+  if (state.mode === "walk") state.walk.start(state.bounds, state.isDemo);
+}
 
 const palettes: Record<string, number[]> = {
   Spring: [0x9ebcae, 0xc3bd9f, 0xa9b7b3, 0xb6a7b3, 0x829f99],
@@ -154,6 +187,7 @@ const MemoryViewer = forwardRef<MemoryViewerHandle, Props>(function MemoryViewer
   callbacks.current = props;
 
   useImperativeHandle(ref, () => ({
+    setMovement: (direction, pressed) => world.current?.walk.setMovement(direction, pressed),
     capture: () => {
       const state = world.current;
       if (!state) return null;
@@ -187,14 +221,40 @@ const MemoryViewer = forwardRef<MemoryViewerHandle, Props>(function MemoryViewer
     const camera = new THREE.PerspectiveCamera(36, 1, .1, 120); camera.position.set(10.8, 6.4, 13.2);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(0, 1.35, 0); controls.enableDamping = true; controls.dampingFactor = .045; controls.minDistance = 5; controls.maxDistance = 27; controls.maxPolarAngle = Math.PI / 2 + .07; controls.autoRotateSpeed = .24;
-    const content = demoPointCloud(callbacks.current.season); scene.add(content);
-    const state: World = { scene, camera, renderer, controls, content, disposed: false, sequence: 0 }; world.current = state;
+    const content = demoPointCloud(callbacks.current.season);
+    const bounds = new THREE.Box3().setFromObject(content);
+    const fireflies = fireflyField();
+    fireflies.setBounds(bounds);
+    scene.add(content, fireflies.points);
+    const walk = walkControls(camera, container);
+    const state: World = {
+      scene, camera, renderer, controls, walk, fireflies, content, bounds, isDemo: true, mode: "orbit",
+      orbitPosition: camera.position.clone(), orbitTarget: controls.target.clone(), disposed: false, sequence: 0,
+    };
+    world.current = state;
     const resize = () => {
       const { width, height } = container.getBoundingClientRect(); renderer.setSize(width, height, false); camera.aspect = width / Math.max(height, 1); camera.updateProjectionMatrix();
     };
     const observer = new ResizeObserver(resize); observer.observe(container); resize();
-    renderer.setAnimationLoop(() => { controls.autoRotate = callbacks.current.rotate; controls.update(); renderer.render(scene, camera); });
-    return () => { state.disposed = true; state.sequence++; observer.disconnect(); renderer.setAnimationLoop(null); controls.dispose(); dispose(scene); renderer.dispose(); renderer.domElement.remove(); world.current = null; };
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let previous: number | undefined;
+    let ambientTime = 0;
+    renderer.setAnimationLoop(time => {
+      const delta = previous === undefined ? 0 : Math.min((time - previous) / 1000, .05);
+      previous = time;
+      if (state.mode === "walk") walk.update(delta);
+      else {
+        controls.autoRotate = callbacks.current.rotate && !reducedMotion.matches;
+        controls.update(delta);
+      }
+      if (!reducedMotion.matches) ambientTime += delta;
+      fireflies.update(ambientTime, renderer.getPixelRatio());
+      renderer.render(scene, camera);
+    });
+    return () => {
+      state.disposed = true; state.sequence++; observer.disconnect(); renderer.setAnimationLoop(null);
+      walk.dispose(); controls.dispose(); dispose(scene); renderer.dispose(); renderer.domElement.remove(); world.current = null;
+    };
   }, []);
 
   useEffect(() => {
@@ -202,8 +262,8 @@ const MemoryViewer = forwardRef<MemoryViewerHandle, Props>(function MemoryViewer
     if (!state) { if (props.model) callbacks.current.onError("The model was generated, but this browser cannot display the point cloud."); return; }
     const sequence = ++state.sequence;
     if (!props.model) {
-      const replacement = demoPointCloud(props.season);
-      state.scene.remove(state.content); dispose(state.content); state.content = replacement; state.scene.add(replacement); return;
+      placeContent(state, demoPointCloud(props.season), true);
+      return;
     }
     const draco = new DRACOLoader().setDecoderPath(new URL("decoders/draco/", document.baseURI).href);
     new GLTFLoader().setDRACOLoader(draco).setMeshoptDecoder(MeshoptDecoder).parseAsync(props.model.buffer, "").then(gltf => {
@@ -214,17 +274,52 @@ const MemoryViewer = forwardRef<MemoryViewerHandle, Props>(function MemoryViewer
       const center = box.getCenter(new THREE.Vector3());
       cloud.children.forEach(child => { if (child instanceof THREE.Points) child.geometry.translate(-center.x, -center.y, -center.z).scale(8.4 / longest, 8.4 / longest, 8.4 / longest); });
       cloud.position.y = .65; cloud.rotation.y = -.18;
-      state.scene.remove(state.content); dispose(state.content); state.content = cloud; state.scene.add(cloud); callbacks.current.onReady(pointCount);
+      placeContent(state, cloud, false);
+      callbacks.current.onReady(pointCount);
     }).catch(() => { if (!state.disposed && sequence === state.sequence) callbacks.current.onError("The model was generated, but its point cloud could not be loaded. Resume the saved task or download it later."); }).finally(() => draco.dispose());
   }, [props.model, props.season]);
 
   useEffect(() => {
     const state = world.current;
     if (!state) return;
-    state.camera.position.set(10.8, 6.4, 13.2); state.controls.target.set(0, 1.35, 0); state.controls.update();
+    const mode = props.mode ?? "orbit";
+    if (mode === state.mode) return;
+    state.mode = mode;
+    state.walk.setActive(mode === "walk");
+    state.controls.enabled = mode === "orbit";
+    if (mode === "walk") {
+      state.orbitPosition.copy(state.camera.position);
+      state.orbitTarget.copy(state.controls.target);
+      state.camera.fov = 65;
+      state.camera.near = .035;
+      state.walk.start(state.bounds, state.isDemo);
+      mount.current?.focus({ preventScroll: true });
+    } else {
+      state.camera.fov = 36;
+      state.camera.near = .1;
+      state.camera.position.copy(state.orbitPosition);
+      state.controls.target.copy(state.orbitTarget);
+      state.controls.update();
+    }
+    state.camera.updateProjectionMatrix();
+  }, [props.mode]);
+
+  useEffect(() => {
+    const state = world.current;
+    if (!state) return;
+    if (state.mode === "walk") {
+      state.walk.clear();
+      state.walk.start(state.bounds, state.isDemo);
+      return;
+    }
+    state.camera.position.set(10.8, 6.4, 13.2);
+    state.controls.target.set(0, 1.35, 0);
+    state.controls.update();
   }, [props.reset]);
 
-  return <div className="three-mount" ref={mount} role="img" aria-label="Interactive luminous point-cloud memory scene. Drag to rotate and scroll to zoom." />;
+  const walking = props.mode === "walk";
+  return <div className="three-mount" ref={mount} role={walking ? "region" : "img"} tabIndex={walking ? 0 : undefined}
+    aria-label={walking ? "First-person point cloud. Move with the arrow keys or WASD, and drag to look around." : "Interactive luminous point-cloud memory scene. Drag to rotate and scroll to zoom."} />;
 });
 
 export default MemoryViewer;

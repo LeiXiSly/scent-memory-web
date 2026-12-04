@@ -155,3 +155,27 @@ input:focus,textarea:focus{border-color:var(--line-hi);box-shadow:0 0 0 4px rgba
   .intro-copy h1{font-size:70px}.large-index{font-size:76px;margin-bottom:18px}.page-intro h2,.compose-copy h2,.world-copy h2{font-size:38px}.season-cards button{min-height:100px}.writing-card>svg{margin-bottom:18px}.compose-copy textarea{height:105px}.memory-review{padding:25px}.world-layout{padding:14px}.page-controls{padding:0 22px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important}}
+
+.view-switch{display:flex;align-items:center;gap:2px;padding:2px;border:1px solid var(--line);border-radius:8px;background:#091315}
+.viewer-toolbar .view-switch button{width:auto;height:24px;padding:0 9px;white-space:nowrap;font-size:10px;color:var(--muted);background:transparent}
+.viewer-toolbar .view-switch button[aria-pressed="true"]{border-color:#698f84;color:#d3f8eb;background:#203b35}
+.viewer-walk .three-mount{cursor:grab;touch-action:none}
+.viewer-walk .three-mount:active{cursor:grabbing}
+.viewer-walk .three-mount:focus-visible{outline:1px solid #a4dfcb;outline-offset:-3px}
+.walk-controls{position:absolute;z-index:6;right:15px;bottom:64px;display:grid;gap:8px;justify-items:end;pointer-events:none}
+.walk-controls p{margin:0;padding:5px 9px;border-radius:6px;color:#deeee6;background:#091415db;font-size:10px}
+.walk-controls p span{padding:0 2px;color:var(--mint)}
+.walk-pad{display:grid;grid-template-columns:repeat(3,34px);gap:4px;pointer-events:auto}
+.walk-pad button{display:grid;place-items:center;min-height:32px;border:1px solid #4a685e;border-radius:7px;background:#0b1c1be8;color:#c8f1df;touch-action:none;font-size:14px}
+.walk-pad button[data-direction="forward"]{grid-column:2;grid-row:1}
+.walk-pad button[data-direction="left"]{grid-column:1;grid-row:2}
+.walk-pad button[data-direction="backward"]{grid-column:2;grid-row:2}
+.walk-pad button[data-direction="right"]{grid-column:3;grid-row:2}
+.walk-pad button:active{background:#264c42}
+@media(max-width:600px){
+  .viewer-toolbar{padding:7px}
+  .viewer-toolbar>span{min-width:0}
+  .viewer-toolbar>span>span{display:none}
+  .viewer-toolbar .view-switch button{padding:0 6px}
+  .walk-controls{right:9px;bottom:58px}
+}

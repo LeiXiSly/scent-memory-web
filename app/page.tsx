@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ArrowDownToLine, ArrowLeft, ArrowRight, Camera, Check, CircleHelp, Cloud, Expand, Leaf, LoaderCircle, MapPin, Orbit, Pause, Play, RotateCcw, Sparkles, Wind, X } from "lucide-react";
-import MemoryViewer, { type MemoryViewerHandle, type ModelData } from "@/components/memory-viewer";
+import type { WalkDirection } from "@/lib/point-cloud-walk";
+import MemoryViewer, { type MemoryViewerHandle, type ModelData, type ViewMode } from "@/components/memory-viewer";
 import { selectScents, type Dimension, type Overrides } from "@/lib/scent-selection";
 import { useScentHardware } from "@/hooks/use-scent-hardware";
 
@@ -13,6 +14,12 @@ const seasons = [
   { name: "Winter", note: "cold glass · pale silence", glyph: "❄" },
 ];
 const pages = ["Begin", "Season", "Place", "Scent", "Compose", "World"];
+const walkPad: { direction: WalkDirection; label: string; arrow: string }[] = [
+  { direction: "forward", label: "Move forward", arrow: "↑" },
+  { direction: "left", label: "Move left", arrow: "←" },
+  { direction: "backward", label: "Move backward", arrow: "↓" },
+  { direction: "right", label: "Move right", arrow: "→" },
+];
 declare const __NOSTALGIA_PAGES_API_ENDPOINT__: string | null;
 const generationEndpoint =
   typeof __NOSTALGIA_PAGES_API_ENDPOINT__ === "undefined" ? "/api/meshy" : __NOSTALGIA_PAGES_API_ENDPOINT__;
@@ -50,6 +57,7 @@ export default function Home() {
   const [downloading, setDownloading] = useState(false);
   const [points, setPoints] = useState(0);
   const [rotate, setRotate] = useState(true);
+  const [viewMode, setViewMode] = useState<ViewMode>("orbit");
   const [reset, setReset] = useState(0);
   const [help, setHelp] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -319,9 +327,46 @@ export default function Home() {
               <button type="button" onClick={showDemo}><Leaf size={15} />Open study</button>
             </div>
           </div>
-          <div className="viewer-stage">
-            <div className="viewer-toolbar"><span><Orbit size={14} /> {loaded ? `${points.toLocaleString()} luminous points` : "Live point-cloud study"}</span><div><button type="button" aria-label={rotate ? "Pause rotation" : "Play rotation"} onClick={() => setRotate(!rotate)}>{rotate ? <Pause size={15} /> : <Play size={15} />}</button><button type="button" aria-label="Reset view" onClick={() => setReset(value => value + 1)}><RotateCcw size={15} /></button><button type="button" aria-label="Enter fullscreen" onClick={() => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); else viewerRef.current?.requestFullscreen().catch(() => setError("Fullscreen is not available in this browser.")); }}><Expand size={16} /></button></div></div>
-            <MemoryViewer ref={viewerApi} model={model} season={activeMemory.season} rotate={rotate} reset={reset} onReady={modelReady} onError={modelError} />
+          <div className={`viewer-stage viewer-${viewMode}`}>
+            <div className="viewer-toolbar">
+              <span><Orbit size={14} /><span>{loaded ? `${points.toLocaleString()} luminous points` : "Live point-cloud study"}</span></span>
+              <div className="viewer-tools">
+                <div className="view-switch" role="group" aria-label="Camera view">
+                  <button type="button" aria-pressed={viewMode === "orbit"} onClick={() => setViewMode("orbit")}>Overview</button>
+                  <button type="button" aria-pressed={viewMode === "walk"} onClick={() => setViewMode("walk")}>Walk inside</button>
+                </div>
+                {viewMode === "orbit" && <button type="button" aria-label={rotate ? "Pause rotation" : "Play rotation"} onClick={() => setRotate(!rotate)}>{rotate ? <Pause size={15} /> : <Play size={15} />}</button>}
+                <button type="button" aria-label={viewMode === "walk" ? "Return to entrance" : "Reset view"} onClick={() => {
+                  setReset(value => value + 1);
+                  if (viewMode === "walk") viewerRef.current?.querySelector<HTMLElement>(".three-mount")?.focus({ preventScroll: true });
+                }}><RotateCcw size={15} /></button>
+                <button type="button" aria-label="Enter fullscreen" onClick={() => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); else viewerRef.current?.requestFullscreen().catch(() => setError("Fullscreen is not available in this browser.")); }}><Expand size={16} /></button>
+              </div>
+            </div>
+            <MemoryViewer ref={viewerApi} model={model} season={activeMemory.season} rotate={rotate} reset={reset} mode={viewMode} onReady={modelReady} onError={modelError} />
+            {viewMode === "walk" && !busy && <div className="walk-controls">
+              <p>WASD / arrows to move <span>·</span> Drag to look</p>
+              <div className="walk-pad" role="group" aria-label="Movement">
+                {walkPad.map(({ direction, label, arrow }) => <button key={direction} type="button" data-direction={direction} aria-label={label}
+                  onPointerDown={event => {
+                    event.preventDefault();
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                    viewerApi.current?.setMovement(direction, true);
+                  }}
+                  onLostPointerCapture={() => viewerApi.current?.setMovement(direction, false)}
+                  onKeyDown={event => {
+                    if (event.code === "Space" || event.code === "Enter") {
+                      event.preventDefault();
+                      viewerApi.current?.setMovement(direction, true);
+                    }
+                  }}
+                  onKeyUp={event => {
+                    if (event.code === "Space" || event.code === "Enter") viewerApi.current?.setMovement(direction, false);
+                  }}
+                  onBlur={() => viewerApi.current?.setMovement(direction, false)}
+                >{arrow}</button>)}
+              </div>
+            </div>}
             <div className="viewer-caption"><span className="caption-icon"><Leaf size={17} /></span><div><h3>{loaded ? activeMemory.place : `${activeMemory.season} · Memory study`}</h3><p>{loaded ? activeMemory.scent : "Wet leaves, cedarwood and the quiet after rain."}</p></div></div>
             {busy && <div className="generation-overlay"><div className="orbital-loader"><span /><span /><Leaf size={26} /></div><p className="step-label">THE MEMORY IS FORMING</p><h3>{status}</h3><div className="progress-track"><span style={{ width: `${Math.max(progress, 3)}%` }} /></div><div className="progress-meta"><span>{progress < 92 ? "Meshy / Structure" : "Browser / Point cloud"}</span><strong>{Math.round(progress)}%</strong></div><button type="button" onClick={() => abortRef.current?.abort()}>Pause and return later</button></div>}
             <div className="viewer-file-actions"><button type="button" onClick={takePhoto}><Camera size={16} />Photograph</button><button type="button" disabled={downloading || busy} onClick={downloadPointCloud}>{downloading ? <LoaderCircle size={16} className="spin" /> : <ArrowDownToLine size={16} />}Download GLB</button></div>
